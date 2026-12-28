@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import { writeFileAtomic } from './fs-util.ts';
 
 export const CORE_BRAND = 'Noetrel Core';
-export const CORE_VERSION = '1.0.0';
+export const CORE_VERSION = '1.1.0';
 export const DEFAULT_CORE_PORT = 7880;
 export const DEFAULT_CORE_HOST = '127.0.0.1';
 export const CORE_SESSION_COOKIE = 'noetrel_core_session';

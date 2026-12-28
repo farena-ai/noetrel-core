@@ -16,6 +16,7 @@ import { GoalRunner } from './goals.ts';
 import { McpRegistry, type McpCategory } from './mcp-catalog.ts';
 import { LiveMcpManager } from './mcp-client.ts';
 import { isPrivateLocal, recentOutbound, setPrivateLocal } from './net-guard.ts';
+import { LivePluginHost } from './plugin-runner.ts';
 import { ModelCascade } from './providers/cascade.ts';
 import { probeProviderModels } from './providers/client.ts';
 import { CORE_AI_DISCLOSURE } from './safety.ts';
@@ -23,6 +24,7 @@ import { handleSlashCommand } from './slash.ts';
 import { CoreStore, type ProviderConfig } from './store.ts';
 import { SwarmOrchestrator } from './swarm.ts';
 import { createCodingTools, getGitSummary, restoreFileSnapshot } from './tools/coding.ts';
+import { computeUnifiedDiff, createDiagnosticsTool, runWorkspaceDiagnostics } from './tools/diagnostics.ts';
 import { createPowerDevTools } from './tools/power-dev.ts';
 import { ApprovalBroker, ToolRegistry, type ApprovalDecision } from './tools/registry.ts';
 import { resolveInside } from './fs-util.ts';
@@ -64,6 +66,7 @@ export interface CoreRuntime {
   readonly mcp: McpRegistry;
   readonly liveMcp: LiveMcpManager;
   readonly ecosystem: CoreEcosystem;
+  readonly pluginHost: LivePluginHost;
   readonly biz: BusinessOpsStore;
   readonly infra: WorkInfraHub;
   readonly team: TeamGovernance;
@@ -126,6 +129,7 @@ export function createCoreRuntime(config: CoreConfig, opts?: { streamFn?: Stream
   const mcp = new McpRegistry(store.db, vault);
   const liveMcp = new LiveMcpManager(vault, tools);
   const ecosystem = new CoreEcosystem(store.db, REPO_ROOT, config.dataDir);
+  const pluginHost = new LivePluginHost(REPO_ROOT, tools);
   const team = new TeamGovernance(store.db);
 
   const settings = store.getSettings();
@@ -148,9 +152,10 @@ export function createCoreRuntime(config: CoreConfig, opts?: { streamFn?: Stream
   const factory = new TwoTierFactory(store.db, store, engine);
   const goals = new GoalRunner(store.db, store, engine, config.workspacesDir);
 
-  // Register all Core tools (Coding, Power Dev, Git, Shell, Knowledge, Swarm, Business Ops, SSH Ops)
+  // Register all Core tools (Coding, Power Dev, Diagnostics, Git, Shell, Knowledge, Swarm, Business Ops, SSH Ops)
   tools.registerMany(createCodingTools());
   tools.registerMany(createPowerDevTools());
+  tools.register(createDiagnosticsTool());
   tools.register(swarm.createTool());
   tools.registerMany(biz.createTools());
   tools.registerMany(infra.createTools());
@@ -456,6 +461,16 @@ export function createCoreRuntime(config: CoreConfig, opts?: { streamFn?: Stream
       sendJson(res, 200, { path: rel, content });
       return;
     }
+    if (parts[0] === 'api' && parts[1] === 'projects' && parts[2] && parts[3] === 'diagnostics' && method === 'POST') {
+      const proj = store.getProject(parts[2]);
+      if (!proj || !existsSync(proj.path)) {
+        sendJson(res, 404, { error: 'Project workspace not found.' });
+        return;
+      }
+      const diag = await runWorkspaceDiagnostics(proj.path);
+      sendJson(res, 200, diag);
+      return;
+    }
     if (pathname === '/api/tools' && method === 'GET') {
       sendJson(res, 200, { tools: tools.definitions() });
       return;
@@ -594,6 +609,43 @@ export function createCoreRuntime(config: CoreConfig, opts?: { streamFn?: Stream
     }
     if (parts[0] === 'api' && parts[1] === 'conversations' && parts[2] && parts[3] === 'abort' && method === 'POST') {
       sendJson(res, 200, { ok: engine.abort(parts[2]) });
+      return;
+    }
+    if (parts[0] === 'api' && parts[1] === 'conversations' && parts[2] && parts[3] === 'export' && method === 'GET') {
+      const conv = store.getConversation(parts[2]);
+      if (!conv) {
+        sendJson(res, 404, { error: 'Conversation not found.' });
+        return;
+      }
+      const msgs = store.listMessages(parts[2], 500);
+      const format = url.searchParams.get('format') ?? 'md';
+      if (format === 'json') {
+        sendJson(res, 200, { conversation: conv, messages: msgs });
+        return;
+      }
+      const md = [
+        `# ${conv.title}`,
+        `- Agent: ${conv.agentId}`,
+        `- Exported: ${new Date().toISOString()}`,
+        '',
+        ...msgs.map((m) => `## ${m.role.toUpperCase()} (${m.createdAt})\n\n${m.content}\n`),
+      ].join('\n');
+      res.writeHead(200, { 'content-type': 'text/markdown; charset=utf-8', 'cache-control': 'no-store' });
+      res.end(md);
+      return;
+    }
+    if (parts[0] === 'api' && parts[1] === 'snapshots' && parts[2] && parts[3] === 'diff' && method === 'GET') {
+      const snap = store.getFileSnapshot(parts[2]);
+      if (!snap) {
+        sendJson(res, 404, { error: 'Snapshot not found.' });
+        return;
+      }
+      sendJson(res, 200, {
+        id: snap.id,
+        filePath: snap.filePath,
+        createdAt: snap.createdAt,
+        lines: computeUnifiedDiff(snap.beforeContent, snap.afterContent),
+      });
       return;
     }
     if (parts[0] === 'api' && parts[1] === 'snapshots' && parts[2] && parts[3] === 'restore' && method === 'POST') {
@@ -845,13 +897,24 @@ export function createCoreRuntime(config: CoreConfig, opts?: { streamFn?: Stream
       return;
     }
     if (pathname === '/api/plugins' && method === 'GET') {
-      sendJson(res, 200, { plugins: ecosystem.listPlugins() });
+      sendJson(res, 200, { plugins: ecosystem.listPlugins(), live: pluginHost.status() });
       return;
     }
     if (parts[0] === 'api' && parts[1] === 'plugins' && parts[2] && method === 'PATCH') {
       const body = await readJsonBody(req);
-      ecosystem.togglePlugin(parts[2], Boolean(body.enabled));
-      sendJson(res, 200, { ok: true });
+      const on = Boolean(body.enabled);
+      ecosystem.togglePlugin(parts[2], on);
+      if (on) {
+        try {
+          const started = await pluginHost.startPlugin(parts[2]);
+          sendJson(res, 200, { ok: true, live: true, tools: started.tools });
+        } catch (err) {
+          sendJson(res, 200, { ok: true, live: false, error: err instanceof Error ? err.message : String(err) });
+        }
+      } else {
+        pluginHost.stopPlugin(parts[2]);
+        sendJson(res, 200, { ok: true, live: false, tools: [] });
+      }
       return;
     }
 
@@ -1026,12 +1089,14 @@ export function createCoreRuntime(config: CoreConfig, opts?: { streamFn?: Stream
     mcp,
     liveMcp,
     ecosystem,
+    pluginHost,
     biz,
     infra,
     team,
     server,
     close: async () => {
       liveMcp.closeAll();
+      pluginHost.stopAll();
       await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
       store.close();
     },

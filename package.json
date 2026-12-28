@@ -1,6 +1,6 @@
 {
   "name": "noetrel-core",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "license": "MIT",
   "description": "Noetrel Core — a self-hosted coding, development, and business agent harness with zero companion or personality overhead.",
   "type": "module",

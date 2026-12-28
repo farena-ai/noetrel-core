@@ -245,13 +245,28 @@ function renderDrawer(checkpoint, snapshots) {
   for (const s of snapshots) {
     const card = el('div', 'card-lite stack');
     card.append(el('strong', '', s.filePath), el('span', 'muted', s.createdAt));
-    const btn = el('button', 'btn btn-sm', 'Restore Pre-Edit (Undo)');
-    btn.type = 'button';
-    btn.onclick = async () => {
+    const diffHost = el('div', '');
+    const row = el('div', 'row-gap');
+    const diffBtn = el('button', 'btn btn-sm', 'Inspect Diff');
+    diffBtn.type = 'button';
+    diffBtn.onclick = async () => {
+      const d = await api(`/api/snapshots/${s.id}/diff`);
+      diffHost.innerHTML = '';
+      const box = el('div', 'diff-box');
+      for (const l of d.lines || []) {
+        const prefix = l.kind === 'add' ? '+ ' : l.kind === 'del' ? '- ' : '  ';
+        box.append(el('div', `diff-line diff-${l.kind}`, prefix + l.text));
+      }
+      diffHost.append(box);
+    };
+    const undoBtn = el('button', 'btn btn-sm btn-danger', 'Restore Undo');
+    undoBtn.type = 'button';
+    undoBtn.onclick = async () => {
       const r = await api(`/api/snapshots/${s.id}/restore`, { method: 'POST', body: '{}' });
       alert(r.message);
     };
-    card.append(btn);
+    row.append(diffBtn, undoBtn);
+    card.append(row, diffHost);
     list.append(card);
   }
 }
@@ -295,6 +310,11 @@ async function sendTurn(prompt) {
 
   appendMessageBubble('user', prompt);
   const assistantBody = appendMessageBubble('assistant', '');
+  const proseNode = el('div', '');
+  const toolsContainer = el('div', '');
+  assistantBody.append(toolsContainer, proseNode);
+  const liveToolCards = new Map();
+  let streamText = '';
   $('#run-controls').hidden = false;
   state.running = true;
 
@@ -319,11 +339,31 @@ async function sendTurn(prompt) {
         if (frame.startsWith('data:')) {
           const ev = JSON.parse(frame.slice(5).trim());
           if (ev.type === 'start') $('#active-model-badge').textContent = `${ev.providerId}/${ev.model}`;
-          if (ev.type === 'text') assistantBody.textContent += ev.delta;
-          if (ev.type === 'tool_start') assistantBody.textContent += `\n[tool] ${ev.call.name}...\n`;
+          if (ev.type === 'text') {
+            streamText += ev.delta;
+            renderFormattedBody(proseNode, streamText);
+          }
+          if (ev.type === 'tool_start') {
+            const card = el('div', 'tool-card');
+            const head = el('div', 'tool-card-head');
+            const badge = el('span', 'badge badge-cyan', 'running...');
+            head.append(el('span', '', `⚡ ${ev.call.name}`), badge);
+            const out = el('div', 'tool-card-out', JSON.stringify(ev.call.arguments).slice(0, 180));
+            card.append(head, out);
+            toolsContainer.append(card);
+            liveToolCards.set(ev.call.id, { badge, out });
+          }
+          if (ev.type === 'tool_result') {
+            const entry = liveToolCards.get(ev.call.id);
+            if (entry) {
+              entry.badge.className = `badge ${ev.result.ok ? 'badge-green' : 'badge-amber'}`;
+              entry.badge.textContent = ev.result.ok ? 'passed ✓' : 'failed ✗';
+              entry.out.textContent = String(ev.result.output || '').slice(0, 420);
+            }
+          }
           if (ev.type === 'approval_required') showApprovalCard(ev.approval);
-          if (ev.type === 'safety_notice') assistantBody.textContent += `\n[Safety Notice] ${ev.notice}\n`;
-          if (ev.type === 'error') assistantBody.textContent += `\n[Error] ${ev.message}\n`;
+          if (ev.type === 'safety_notice') proseNode.append(el('div', 'card-lite mt-sm', `[Safety Notice] ${ev.notice}`));
+          if (ev.type === 'error') proseNode.append(el('div', 'error-text mt-sm', `[Error] ${ev.message}`));
         }
         idx = buf.indexOf('\n\n');
       }
@@ -392,15 +432,28 @@ async function loadViewData(view) {
     }
     const plBox = $('#plugins-list');
     plBox.innerHTML = '';
+    const livePlugMap = new Map((pl.live || []).map((x) => [x.id, x.tools]));
     for (const p of pl.plugins) {
       const row = el('div', 'card-lite row-gap');
       const cb = el('input');
       cb.type = 'checkbox';
       cb.checked = p.enabled;
       cb.style.width = 'auto';
-      cb.onchange = () => void api(`/api/plugins/${p.id}`, { method: 'PATCH', body: JSON.stringify({ enabled: cb.checked }) });
+      cb.onchange = async () => {
+        const r = await api(`/api/plugins/${p.id}`, { method: 'PATCH', body: JSON.stringify({ enabled: cb.checked }) });
+        await refreshCoreState();
+        await loadViewData('ecosystem');
+        if (cb.checked && r.live && r.tools?.length) {
+          alert(`Plugin "${p.name}" started in isolated process — registered: ${r.tools.join(', ')}`);
+        }
+      };
       const txt = el('div', '');
-      txt.append(el('strong', '', `${p.name} `), el('span', 'badge', p.sha256), el('div', 'muted', p.description));
+      const liveTools = livePlugMap.get(p.id);
+      txt.append(
+        el('strong', '', `${p.name} `),
+        el('span', `badge ${liveTools ? 'badge-green' : ''}`, liveTools ? `LIVE (${liveTools.length} tools)` : p.sha256),
+        el('div', 'muted', p.description),
+      );
       row.append(cb, txt);
       plBox.append(row);
     }
@@ -416,18 +469,36 @@ async function loadViewData(view) {
       top.append(el('strong', '', p.label), el('span', `badge ${p.local ? 'badge-green' : 'badge-cyan'}`, p.local ? 'Local' : 'Cloud'));
       const meta = el('div', 'muted', `${p.baseUrl} · Model: ${p.defaultModel}`);
       const actions = el('div', 'row-gap');
+      if (p.needsKey) {
+        const keyBtn = el('button', 'btn btn-sm', 'Set API Key');
+        keyBtn.onclick = async () => {
+          const val = prompt(`Paste API key for ${p.label} (encrypted in CoreVault):`);
+          if (!val?.trim()) return;
+          await api('/api/vault', { method: 'POST', body: JSON.stringify({ name: `provider:${p.id}`, value: val.trim() }) });
+          alert(`Encrypted key saved for ${p.label}.`);
+        };
+        actions.append(keyBtn);
+      }
+      const modelBtn = el('button', 'btn btn-sm', 'Edit Model');
+      modelBtn.onclick = async () => {
+        const mdl = prompt(`Default model ID for ${p.label}:`, p.defaultModel);
+        if (!mdl?.trim()) return;
+        const updated = setRes.settings.providers.map((x) => (x.id === p.id ? { ...x, defaultModel: mdl.trim(), enabled: true } : x));
+        await api('/api/settings', { method: 'PUT', body: JSON.stringify({ providers: updated }) });
+        await loadViewData('models');
+      };
       const probeBtn = el('button', 'btn btn-sm', 'Probe Models');
       probeBtn.onclick = async () => {
         const r = await api('/api/models/probe', { method: 'POST', body: JSON.stringify({ providerId: p.id }) });
         alert(r.ok ? `Connected! Found ${r.models.length} models: ${r.models.slice(0, 8).join(', ')}` : `Probe failed: ${r.error}`);
       };
-      const defBtn = el('button', 'btn btn-sm btn-primary', 'Set Default');
+      const defBtn = el('button', 'btn btn-sm btn-primary', setRes.settings.defaultProviderId === p.id ? 'Default ✓' : 'Set Default');
       defBtn.onclick = async () => {
         const updatedProviders = setRes.settings.providers.map((x) => (x.id === p.id ? { ...x, enabled: true } : x));
         await api('/api/settings', { method: 'PUT', body: JSON.stringify({ defaultProviderId: p.id, defaultModel: p.defaultModel, providers: updatedProviders }) });
         await loadViewData('models');
       };
-      actions.append(probeBtn, defBtn);
+      actions.append(modelBtn, probeBtn, defBtn);
       c.append(top, meta, actions);
       pBox.append(c);
     }
@@ -615,6 +686,28 @@ $('#active-role-select').onchange = async () => {
 
 $('#btn-toggle-drawer').onclick = () => { $('#wb-drawer').hidden = !$('#wb-drawer').hidden; };
 $('#btn-close-drawer').onclick = () => { $('#wb-drawer').hidden = true; };
+
+$('#btn-run-diag').onclick = async () => {
+  const pid = state.activeProjectId || state.conversations.find((c) => c.id === state.activeConvId)?.projectId;
+  if (!pid) { alert('Select or attach a project workspace first.'); return; }
+  $('#wb-drawer').hidden = false;
+  const box = $('#drawer-diag-out');
+  box.hidden = false;
+  box.textContent = 'Running workspace diagnostics...';
+  try {
+    const d = await api(`/api/projects/${pid}/diagnostics`, { method: 'POST', body: '{}' });
+    box.textContent = d.ok
+      ? `✓ Diagnostics clean (${d.checker}, exit 0)`
+      : `✗ ${d.checker} (exit ${d.exitCode}):\n` + (d.items?.length ? d.items.map((x) => `${x.file}:${x.line} ${x.message}`).join('\n') : d.rawOutput);
+  } catch (err) {
+    box.textContent = `Diagnostics failed: ${err.message}`;
+  }
+};
+
+$('#btn-export-md').onclick = () => {
+  if (!state.activeConvId) { alert('Select a task thread first.'); return; }
+  window.open(`/api/conversations/${state.activeConvId}/export?format=md`, '_blank');
+};
 
 $('#chat-form').onsubmit = async (e) => {
   e.preventDefault();

@@ -2,7 +2,7 @@
   "name": "noetrel-core",
   "displayName": "Noetrel Core",
   "publisher": "farena-ai",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Noetrel Core engineering & business agent harness side panel for VS Code (zero companion mode).",
   "engines": { "vscode": "^1.90.0" },
   "categories": ["Programming Languages", "Other"],

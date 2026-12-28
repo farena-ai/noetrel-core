@@ -131,6 +131,8 @@
                 <span id="active-git-badge" class="badge" hidden>git</span>
               </div>
               <div class="row-gap">
+                <button id="btn-run-diag" class="btn btn-sm" type="button">Diagnostics</button>
+                <button id="btn-export-md" class="btn btn-sm" type="button">Export .md</button>
                 <button id="btn-toggle-drawer" class="btn btn-sm" type="button">Inspector &amp; Files</button>
               </div>
             </header>
@@ -177,6 +179,7 @@
             </div>
             <div id="dtab-files" class="dtab active mt-sm">
               <div id="drawer-git" class="card-lite muted">Select a project to browse workspace files.</div>
+              <div id="drawer-diag-out" class="card-lite mt-sm" hidden></div>
               <div id="drawer-file-list" class="list-box scroll-box mt-sm"></div>
               <pre id="drawer-file-preview" class="code-box mt-sm" hidden></pre>
             </div>
