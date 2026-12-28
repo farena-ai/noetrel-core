@@ -1,7 +1,9 @@
 // Noetrel Core main entry point: `node src/main.ts`
 // Flags: --version | --doctor | --reset-token
 import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { assertCoreDataRoot, CORE_BRAND, CORE_VERSION, loadCoreConfig } from './config.ts';
+import { writeFileAtomic } from './fs-util.ts';
 import { createCoreRuntime } from './server.ts';
 import { CoreVault } from './vault.ts';
 import { CoreAuth } from './auth.ts';
@@ -45,6 +47,16 @@ async function main(): Promise<void> {
 
   const runtime = createCoreRuntime(config);
   const bootstrapToken = runtime.auth.consumeBootstrapToken();
+
+  // Desktop wrapper local session handoff (only when launched by native Windows/macOS desktop app on loopback)
+  if (process.env.NOETREL_CORE_DESKTOP_BOOTSTRAP === '1' && (config.host === '127.0.0.1' || config.host === 'localhost')) {
+    let desktopTok = runtime.vault.get('auth:desktop-handoff-token');
+    if (!desktopTok) {
+      desktopTok = runtime.auth.mintApiKey('Noetrel Core Desktop', 'operator').token;
+      runtime.vault.set('auth:desktop-handoff-token', desktopTok);
+    }
+    writeFileAtomic(join(config.dataDir, 'desktop-session.token'), desktopTok + '\n', 0o600);
+  }
 
   await new Promise<void>((resolveListen, rejectListen) => {
     runtime.server.once('error', rejectListen);

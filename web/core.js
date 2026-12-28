@@ -8,6 +8,7 @@ const state = {
   projects: [],
   conversations: [],
   agents: [],
+  tools: [],
   activeProjectId: null,
   activeConvId: null,
   running: false,
@@ -47,23 +48,73 @@ async function boot() {
 }
 
 async function refreshCoreState() {
-  const [setRes, projRes, convRes, agRes] = await Promise.all([
+  const [setRes, projRes, convRes, agRes, toolsRes] = await Promise.all([
     api('/api/settings'),
     api('/api/projects'),
     api('/api/conversations'),
     api('/api/agents'),
+    api('/api/tools'),
   ]);
   state.settings = setRes.settings;
   state.projects = projRes.projects;
   state.conversations = convRes.conversations;
   state.agents = agRes.agents;
+  state.tools = toolsRes.tools ?? [];
 
   $('#private-local-indicator').textContent = setRes.privateLocal ? 'Network: PRIVATE LOCAL' : 'Network: Standard';
+  $('#tools-count-pill').textContent = `Tools: ${state.tools.length} active`;
   renderProjects();
   renderConversations();
   renderRoleSelectors();
+  renderDrawerTools();
   if (!state.activeConvId && state.conversations.length) {
     await selectConversation(state.conversations[0].id);
+  }
+  await refreshProjectFiles();
+}
+
+function renderDrawerTools() {
+  const box = $('#drawer-tools-list');
+  if (!box) return;
+  box.innerHTML = '';
+  for (const t of state.tools) {
+    const c = el('div', 'card-lite');
+    c.append(el('strong', '', t.name), el('span', 'badge', ` ${t.category}/${t.risk}`), el('div', 'muted', t.description));
+    box.append(c);
+  }
+}
+
+async function refreshProjectFiles() {
+  const pid = state.activeProjectId || state.conversations.find((c) => c.id === state.activeConvId)?.projectId;
+  const gitBadge = $('#active-git-badge');
+  const gitBox = $('#drawer-git');
+  const fileList = $('#drawer-file-list');
+  if (!pid) {
+    gitBadge.hidden = true;
+    gitBox.textContent = 'Select or attach a project workspace to browse files and git status.';
+    fileList.innerHTML = '';
+    return;
+  }
+  try {
+    const data = await api(`/api/projects/${pid}/files`);
+    const branch = (data.git || '').split('\n')[0]?.replace(/^##\s*/, '') || 'workspace';
+    gitBadge.hidden = false;
+    gitBadge.textContent = branch.slice(0, 32);
+    gitBox.textContent = data.git || 'Clean working tree (or non-git folder).';
+    fileList.innerHTML = '';
+    for (const f of data.files) {
+      const btn = el('button', 'list-item', f);
+      btn.type = 'button';
+      btn.onclick = async () => {
+        const res = await api(`/api/projects/${pid}/file?path=${encodeURIComponent(f)}`);
+        const pre = $('#drawer-file-preview');
+        pre.hidden = false;
+        pre.textContent = `// ${res.path}\n` + res.content.split('\n').slice(0, 120).map((l, i) => `${i + 1}: ${l}`).join('\n');
+      };
+      fileList.append(btn);
+    }
+  } catch (err) {
+    gitBox.textContent = err.message;
   }
 }
 
@@ -97,6 +148,7 @@ function renderProjects() {
       state.activeProjectId = p.id;
       renderProjects();
       renderConversations();
+      void refreshProjectFiles();
     };
     box.append(b);
   }
@@ -141,12 +193,36 @@ async function selectConversation(id) {
   renderDrawer(data.checkpoint, data.snapshots);
 }
 
+function renderFormattedBody(container, text) {
+  container.innerHTML = '';
+  const parts = String(text || '').split(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g);
+  for (let i = 0; i < parts.length; i += 3) {
+    const prose = parts[i];
+    if (prose) container.append(el('div', '', prose));
+    if (i + 2 < parts.length) {
+      const code = parts[i + 2];
+      const wrap = el('div', 'code-block-wrap');
+      const pre = el('pre', 'code-box', code);
+      const copy = el('button', 'btn btn-sm code-copy-btn', 'Copy');
+      copy.type = 'button';
+      copy.onclick = () => {
+        void navigator.clipboard?.writeText(code);
+        copy.textContent = 'Copied';
+        setTimeout(() => { copy.textContent = 'Copy'; }, 1200);
+      };
+      wrap.append(copy, pre);
+      container.append(wrap);
+    }
+  }
+}
+
 function appendMessageBubble(role, content, model, receipts) {
   const feed = $('#messages-feed');
   const card = el('div', `msg msg-${role}`);
   const meta = el('div', 'msg-meta');
   meta.append(el('span', '', role.toUpperCase()), el('span', '', model || ''));
-  const body = el('div', 'msg-body', content);
+  const body = el('div', 'msg-body');
+  renderFormattedBody(body, content);
   card.append(meta, body);
   if (Array.isArray(receipts) && receipts.length) {
     const rc = el('div', 'receipt-row', receipts.map((r) => `✓ ${r.summary || r.tool}`).join(' · '));
@@ -409,6 +485,7 @@ async function renderMcpCatalog() {
   const cat = encodeURIComponent($('#mcp-category').value);
   const data = await api(`/api/mcp/catalog?category=${cat}&q=${q}`);
   const installedIds = new Set(data.installed.map((i) => i.id));
+  const liveMap = new Map((data.live || []).map((l) => [l.serverId, l]));
   const grid = $('#mcp-catalog-grid');
   grid.innerHTML = '';
   for (const item of data.catalog) {
@@ -416,7 +493,10 @@ async function renderMcpCatalog() {
     const head = el('div', 'section-head');
     head.append(el('strong', '', item.name), el('span', `badge ${item.network ? 'badge-cyan' : 'badge-green'}`, item.network ? item.category : 'Offline-safe'));
     card.append(head, el('div', 'muted', item.summary));
-    const btn = el('button', `btn btn-sm ${installedIds.has(item.id) ? 'btn-emerald' : 'btn-primary'}`, installedIds.has(item.id) ? 'Installed ✓' : 'Install');
+    const actions = el('div', 'row-gap');
+    const isInstalled = installedIds.has(item.id);
+    const liveInfo = liveMap.get(item.id);
+    const btn = el('button', `btn btn-sm ${isInstalled ? 'btn-emerald' : 'btn-primary'}`, isInstalled ? 'Installed ✓' : 'Install');
     btn.type = 'button';
     btn.onclick = async () => {
       const targetPath = item.path ? prompt(`Enter local ${item.path} path for ${item.name}:`) : undefined;
@@ -425,7 +505,27 @@ async function renderMcpCatalog() {
       await api('/api/mcp/install', { method: 'POST', body: JSON.stringify({ id: item.id, targetPath, secret }) });
       await renderMcpCatalog();
     };
-    card.append(btn);
+    actions.append(btn);
+    if (isInstalled) {
+      const connBtn = el('button', 'btn btn-sm', liveInfo ? `Live (${liveInfo.toolCount} tools) · Disconnect` : 'Connect Live');
+      connBtn.type = 'button';
+      connBtn.onclick = async () => {
+        try {
+          if (liveInfo) {
+            await api(`/api/mcp/${item.id}/disconnect`, { method: 'POST', body: '{}' });
+          } else {
+            const res = await api(`/api/mcp/${item.id}/connect`, { method: 'POST', body: '{}' });
+            alert(`Connected ${item.name}: registered ${res.tools.length} live tools.`);
+          }
+          await refreshCoreState();
+          await renderMcpCatalog();
+        } catch (err) {
+          alert(`MCP connection failed: ${err.message}`);
+        }
+      };
+      actions.append(connBtn);
+    }
+    card.append(actions);
     grid.append(card);
   }
 }
@@ -648,5 +748,59 @@ $('#team-member-form').onsubmit = async (e) => {
   $('#team-invite-out').textContent = `One-time invite code for ${res.member.email}: ${res.inviteCode}`;
   await loadViewData('governance');
 };
+
+// --- Command Palette (Ctrl+K), Drawer Tabs & Slash Chips ---
+function openPalette() {
+  $('#cmd-palette').hidden = false;
+  $('#cmd-input').value = '';
+  renderPalette('');
+  $('#cmd-input').focus();
+}
+function closePalette() {
+  $('#cmd-palette').hidden = true;
+}
+function renderPalette(q) {
+  const query = q.trim().toLowerCase();
+  const items = [
+    ...$$('.nav-btn').map((b) => ({ label: `View: ${b.textContent}`, run: () => b.click() })),
+    ...state.agents.map((a) => ({ label: `Role: ${a.name} (${a.id})`, run: () => { $('#active-role-select').value = a.id; $('#active-role-select').dispatchEvent(new Event('change')); } })),
+    { label: 'Action: New Engineering Task', run: () => $('#btn-new-conv').click() },
+    { label: 'Action: Attach Workspace Project', run: () => $('#btn-new-project').click() },
+    { label: 'Action: Toggle Light / Dark Theme', run: () => $('#theme-toggle').click() },
+  ].filter((x) => !query || x.label.toLowerCase().includes(query));
+  const box = $('#cmd-results');
+  box.innerHTML = '';
+  for (const it of items) {
+    const b = el('button', 'list-item', it.label);
+    b.type = 'button';
+    b.onclick = () => { closePalette(); it.run(); };
+    box.append(b);
+  }
+}
+$('#btn-open-palette').onclick = openPalette;
+$('#cmd-input').oninput = (e) => renderPalette(e.target.value);
+$('#cmd-palette').onclick = (e) => { if (e.target === $('#cmd-palette')) closePalette(); };
+document.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(); }
+  if (e.key === 'Escape' && !$('#cmd-palette').hidden) closePalette();
+});
+$('#chat-input').addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); $('#chat-form').requestSubmit(); }
+});
+$$('.chip-btn').forEach((btn) => {
+  btn.onclick = () => {
+    const inp = $('#chat-input');
+    inp.value = btn.dataset.slash + inp.value;
+    inp.focus();
+  };
+});
+$$('.tab-btn').forEach((btn) => {
+  btn.onclick = () => {
+    $$('.tab-btn').forEach((b) => b.classList.remove('active'));
+    $$('.dtab').forEach((d) => d.classList.remove('active'));
+    btn.classList.add('active');
+    $(`#dtab-${btn.dataset.dtab}`).classList.add('active');
+  };
+});
 
 void boot();

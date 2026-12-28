@@ -14,14 +14,19 @@ import { CoreEcosystem } from './ecosystem.ts';
 import { TeamGovernance, type TeamRole } from './enterprise/team.ts';
 import { GoalRunner } from './goals.ts';
 import { McpRegistry, type McpCategory } from './mcp-catalog.ts';
+import { LiveMcpManager } from './mcp-client.ts';
 import { isPrivateLocal, recentOutbound, setPrivateLocal } from './net-guard.ts';
 import { ModelCascade } from './providers/cascade.ts';
 import { probeProviderModels } from './providers/client.ts';
 import { CORE_AI_DISCLOSURE } from './safety.ts';
+import { handleSlashCommand } from './slash.ts';
 import { CoreStore, type ProviderConfig } from './store.ts';
 import { SwarmOrchestrator } from './swarm.ts';
-import { createCodingTools, restoreFileSnapshot } from './tools/coding.ts';
+import { createCodingTools, getGitSummary, restoreFileSnapshot } from './tools/coding.ts';
+import { createPowerDevTools } from './tools/power-dev.ts';
 import { ApprovalBroker, ToolRegistry, type ApprovalDecision } from './tools/registry.ts';
+import { resolveInside } from './fs-util.ts';
+import { readdirSync } from 'node:fs';
 import { CoreTurnEngine, type StreamFn } from './turn-engine.ts';
 import { TwoTierFactory } from './two-tier-factory.ts';
 import { CoreVault } from './vault.ts';
@@ -57,6 +62,7 @@ export interface CoreRuntime {
   readonly factory: TwoTierFactory;
   readonly goals: GoalRunner;
   readonly mcp: McpRegistry;
+  readonly liveMcp: LiveMcpManager;
   readonly ecosystem: CoreEcosystem;
   readonly biz: BusinessOpsStore;
   readonly infra: WorkInfraHub;
@@ -118,6 +124,7 @@ export function createCoreRuntime(config: CoreConfig, opts?: { streamFn?: Stream
   const biz = new BusinessOpsStore(store.db);
   const infra = new WorkInfraHub(store.db, vault);
   const mcp = new McpRegistry(store.db, vault);
+  const liveMcp = new LiveMcpManager(vault, tools);
   const ecosystem = new CoreEcosystem(store.db, REPO_ROOT, config.dataDir);
   const team = new TeamGovernance(store.db);
 
@@ -141,8 +148,9 @@ export function createCoreRuntime(config: CoreConfig, opts?: { streamFn?: Stream
   const factory = new TwoTierFactory(store.db, store, engine);
   const goals = new GoalRunner(store.db, store, engine, config.workspacesDir);
 
-  // Register all Core tools (Coding, Git, Shell, Knowledge, Swarm, Business Ops, SSH Ops)
+  // Register all Core tools (Coding, Power Dev, Git, Shell, Knowledge, Swarm, Business Ops, SSH Ops)
   tools.registerMany(createCodingTools());
+  tools.registerMany(createPowerDevTools());
   tools.register(swarm.createTool());
   tools.registerMany(biz.createTools());
   tools.registerMany(infra.createTools());
@@ -205,6 +213,21 @@ export function createCoreRuntime(config: CoreConfig, opts?: { streamFn?: Stream
     if (method === 'POST' && pathname === '/api/auth/logout') {
       auth.clearSession(req, res);
       sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    // Native desktop app auto-session handoff on localhost (prevents manual token paste on owner's own PC/Mac)
+    if (method === 'GET' && pathname === '/desktop-auth') {
+      const tok = url.searchParams.get('token') ?? '';
+      const principal = auth.verifyToken(tok, req.socket.remoteAddress ?? '127.0.0.1');
+      if (principal) {
+        auth.createSession(principal, res, false);
+        res.writeHead(302, { location: '/' });
+        res.end();
+        return;
+      }
+      res.writeHead(302, { location: '/' });
+      res.end();
       return;
     }
 
@@ -395,6 +418,48 @@ export function createCoreRuntime(config: CoreConfig, opts?: { streamFn?: Stream
       sendJson(res, 200, { ok: store.deleteProject(parts[2]) });
       return;
     }
+    if (parts[0] === 'api' && parts[1] === 'projects' && parts[2] && parts[3] === 'files' && method === 'GET') {
+      const proj = store.getProject(parts[2]);
+      if (!proj || !existsSync(proj.path)) {
+        sendJson(res, 404, { error: 'Project workspace not found on disk.' });
+        return;
+      }
+      const skip = new Set(['node_modules', '.git', 'dist', 'build', '.next', 'target', '__pycache__']);
+      const files: string[] = [];
+      const walk = (dir: string, relBase = '') => {
+        if (files.length >= 250) return;
+        for (const e of readdirSync(dir, { withFileTypes: true })) {
+          if (files.length >= 250 || skip.has(e.name)) continue;
+          const rel = relBase ? `${relBase}/${e.name}` : e.name;
+          if (e.isDirectory()) walk(join(dir, e.name), rel);
+          else if (e.isFile()) files.push(rel);
+        }
+      };
+      walk(proj.path);
+      const git = await getGitSummary(proj.path);
+      sendJson(res, 200, { files: files.sort(), git });
+      return;
+    }
+    if (parts[0] === 'api' && parts[1] === 'projects' && parts[2] && parts[3] === 'file' && method === 'GET') {
+      const proj = store.getProject(parts[2]);
+      const rel = url.searchParams.get('path') ?? '';
+      if (!proj || !rel) {
+        sendJson(res, 400, { error: 'Missing project or path.' });
+        return;
+      }
+      const full = resolveInside(proj.path, rel);
+      if (!existsSync(full)) {
+        sendJson(res, 404, { error: 'File not found.' });
+        return;
+      }
+      const content = readFileSync(full, 'utf8').slice(0, 120_000);
+      sendJson(res, 200, { path: rel, content });
+      return;
+    }
+    if (pathname === '/api/tools' && method === 'GET') {
+      sendJson(res, 200, { tools: tools.definitions() });
+      return;
+    }
 
     // --- Knowledge Base ---
     if (pathname === '/api/knowledge' && method === 'GET') {
@@ -481,12 +546,32 @@ export function createCoreRuntime(config: CoreConfig, opts?: { streamFn?: Stream
         res.write(`data: ${JSON.stringify(ev)}\n\n`);
       };
       try {
-        const enabledSkills = ecosystem
-          .listSkills()
-          .filter((s) => s.enabled)
-          .slice(0, 6)
-          .map((s) => ({ name: s.name, summary: s.summary }));
-        await engine.runTurn(convId, prompt, writeEv, { activeSkills: enabledSkills });
+        const conv = store.getConversation(convId);
+        const proj = conv?.projectId ? store.getProject(conv.projectId) : undefined;
+        const wsRoot = proj?.path && existsSync(proj.path) ? proj.path : config.workspacesDir;
+        const slash = handleSlashCommand(prompt, {
+          conversationId: convId,
+          workspaceRoot: wsRoot,
+          store,
+          agents,
+          tools,
+        });
+        if (slash.handled) {
+          store.addMessage({ conversationId: convId, role: 'user', content: prompt });
+          const saved = store.addMessage({ conversationId: convId, role: 'assistant', content: slash.reply ?? '' });
+          writeEv({ type: 'text', delta: slash.reply ?? '' });
+          writeEv({ type: 'done', messageId: saved.id, receipts: [] });
+        } else {
+          const enabledSkills = ecosystem
+            .listSkills()
+            .filter((s) => s.enabled)
+            .slice(0, 6)
+            .map((s) => ({ name: s.name, summary: s.summary }));
+          await engine.runTurn(convId, slash.rewritePrompt ?? prompt, writeEv, {
+            activeSkills: enabledSkills,
+            extraDirectives: slash.extraDirectives,
+          });
+        }
       } catch (err) {
         writeEv({ type: 'error', message: err instanceof Error ? err.message : String(err) });
       } finally {
@@ -697,7 +782,26 @@ export function createCoreRuntime(config: CoreConfig, opts?: { streamFn?: Stream
     if (pathname === '/api/mcp/catalog' && method === 'GET') {
       const cat = (url.searchParams.get('category') || undefined) as McpCategory | undefined;
       const q = url.searchParams.get('q') ?? undefined;
-      sendJson(res, 200, { catalog: mcp.catalog(cat, q), installed: mcp.listInstalled() });
+      sendJson(res, 200, { catalog: mcp.catalog(cat, q), installed: mcp.listInstalled(), live: liveMcp.status() });
+      return;
+    }
+    if (pathname === '/api/mcp/live' && method === 'GET') {
+      sendJson(res, 200, { live: liveMcp.status() });
+      return;
+    }
+    if (parts[0] === 'api' && parts[1] === 'mcp' && parts[2] && parts[3] === 'connect' && method === 'POST') {
+      const installed = mcp.getInstalled(parts[2]);
+      if (!installed) {
+        sendJson(res, 404, { error: 'MCP server not installed.' });
+        return;
+      }
+      const connected = await liveMcp.connectInstalled(installed);
+      sendJson(res, 200, connected);
+      return;
+    }
+    if (parts[0] === 'api' && parts[1] === 'mcp' && parts[2] && parts[3] === 'disconnect' && method === 'POST') {
+      liveMcp.disconnect(parts[2]);
+      sendJson(res, 200, { ok: true });
       return;
     }
     if (pathname === '/api/mcp/install' && method === 'POST') {
@@ -920,12 +1024,14 @@ export function createCoreRuntime(config: CoreConfig, opts?: { streamFn?: Stream
     factory,
     goals,
     mcp,
+    liveMcp,
     ecosystem,
     biz,
     infra,
     team,
     server,
     close: async () => {
+      liveMcp.closeAll();
       await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
       store.close();
     },

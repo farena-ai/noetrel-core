@@ -3,6 +3,9 @@ data/
 data-core/
 .secrets/
 outputs/
+desktop/windows/build/
+desktop/mac/build/
+site-noetrel-com/
 *.log
 *.db
 *.db-wal
