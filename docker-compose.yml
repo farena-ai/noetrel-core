@@ -1,0 +1,20 @@
+services:
+  noetrel-core:
+    build: .
+    image: ghcr.io/farena-ai/noetrel-core:latest
+    container_name: noetrel-core
+    restart: unless-stopped
+    ports:
+      - "7880:7880"
+    environment:
+      NOETREL_CORE_HOST: "0.0.0.0"
+      NOETREL_CORE_PORT: "7880"
+      NOETREL_CORE_DATA: "/data-core"
+      NOETREL_CORE_MODE: "workstation"
+    volumes:
+      - noetrel_core_data:/data-core
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  noetrel_core_data:

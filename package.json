@@ -1,0 +1,25 @@
+{
+  "name": "noetrel-core",
+  "version": "1.0.0",
+  "license": "MIT",
+  "description": "Noetrel Core — a self-hosted coding, development, and business agent harness with zero companion or personality overhead.",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "noetrel-core": "./clients/cli/bin/noetrel-core.mjs",
+    "ncore": "./clients/cli/bin/noetrel-core.mjs"
+  },
+  "scripts": {
+    "start": "node src/main.ts",
+    "dev": "node --watch src/main.ts",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test --test-reporter=spec \"test/**/*.test.ts\"",
+    "check": "npm run typecheck && npm test"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "typescript": "^5.8.3"
+  }
+}

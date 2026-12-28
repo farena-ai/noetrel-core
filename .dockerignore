@@ -1,0 +1,10 @@
+node_modules
+.git
+data
+data-core
+.secrets
+outputs
+*.log
+*.db*
+master.key
+secrets.enc

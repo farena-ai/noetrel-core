@@ -1,0 +1,13 @@
+node_modules/
+data/
+data-core/
+.secrets/
+outputs/
+*.log
+*.db
+*.db-wal
+*.db-shm
+master.key
+secrets.enc
+.DS_Store
+Thumbs.db

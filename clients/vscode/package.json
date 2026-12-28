@@ -1,0 +1,33 @@
+{
+  "name": "noetrel-core",
+  "displayName": "Noetrel Core",
+  "publisher": "farena-ai",
+  "version": "1.0.0",
+  "description": "Noetrel Core engineering & business agent harness side panel for VS Code (zero companion mode).",
+  "engines": { "vscode": "^1.90.0" },
+  "categories": ["Programming Languages", "Other"],
+  "activationEvents": ["onView:noetrelCore.workbench"],
+  "main": "./extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        { "id": "noetrelCore", "title": "Noetrel Core", "icon": "media/icon.svg" }
+      ]
+    },
+    "views": {
+      "noetrelCore": [
+        { "type": "webview", "id": "noetrelCore.workbench", "name": "Workbench" }
+      ]
+    },
+    "configuration": {
+      "title": "Noetrel Core",
+      "properties": {
+        "noetrelCore.serverUrl": {
+          "type": "string",
+          "default": "http://127.0.0.1:7880",
+          "description": "URL of your Noetrel Core server"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,461 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Noetrel Core — Engineering &amp; Business Harness</title>
+  <link rel="stylesheet" href="/core.css">
+</head>
+<body>
+  <!-- Auth Gate -->
+  <div id="auth-gate" class="auth-gate" hidden>
+    <div class="auth-card">
+      <div class="brand-row">
+        <div class="brand-mark">NC</div>
+        <div>
+          <h1>Noetrel Core</h1>
+          <p class="muted">Engineering, Coding &amp; Business Agent Harness</p>
+        </div>
+      </div>
+      <p class="auth-note">Enter your Noetrel Core operator token (printed on first startup or reset via <code>--reset-token</code>).</p>
+      <form id="login-form" class="stack">
+        <input id="login-token" type="password" placeholder="ncore_..." autocomplete="current-password" required>
+        <button type="submit" class="btn btn-primary">Sign In to Workbench</button>
+        <p id="login-error" class="error-text" hidden></p>
+      </form>
+    </div>
+  </div>
+
+  <!-- 2-Step 60-Second Onboarding Modal -->
+  <div id="onboarding-modal" class="modal-backdrop" hidden>
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2>Quick Setup — Noetrel Core</h2>
+        <span class="badge badge-cyan">60-Second Workstation Setup</span>
+      </div>
+      <p class="muted">Zero companion setup. Connect your primary model and attach your first coding or operations workspace.</p>
+      <div class="stack">
+        <label class="field">
+          <span>1. Primary Provider</span>
+          <select id="ob-provider"></select>
+        </label>
+        <label class="field">
+          <span>API Key (leave blank for local Ollama / LM Studio)</span>
+          <input id="ob-apikey" type="password" placeholder="sk-... / xai-... / optional">
+        </label>
+        <label class="field">
+          <span>2. First Workspace / Repo Folder Path (optional)</span>
+          <input id="ob-project-path" type="text" placeholder="e.g. C:\Dev\my-app or /srv/repos/api">
+        </label>
+        <label class="field">
+          <span>Execution Approval Policy</span>
+          <select id="ob-policy">
+            <option value="ask">Ask before writes &amp; shell commands (Recommended)</option>
+            <option value="sandbox-first">Sandbox-first for shell execution</option>
+            <option value="trusted">Trusted workspace (auto-allow tools)</option>
+          </select>
+        </label>
+        <div class="row-end">
+          <button id="ob-skip" type="button" class="btn">Skip</button>
+          <button id="ob-finish" type="button" class="btn btn-primary">Launch Workbench</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Main Application Shell -->
+  <div id="app-shell" class="shell" hidden>
+    <aside class="nav-rail">
+      <div class="rail-brand">
+        <div class="brand-mark">NC</div>
+        <div>
+          <div class="brand-title">Noetrel Core</div>
+          <div id="mode-pill" class="brand-sub">Workstation</div>
+        </div>
+      </div>
+      <nav class="rail-links">
+        <button class="nav-btn active" data-view="workbench">Workbench</button>
+        <button class="nav-btn" data-view="agents">Agents &amp; Runs</button>
+        <button class="nav-btn" data-view="business">Business Ops</button>
+        <button class="nav-btn" data-view="ecosystem">Tools &amp; MCP</button>
+        <button class="nav-btn" data-view="models">Models &amp; Mesh</button>
+        <button class="nav-btn" data-view="infra">Channels &amp; Infra</button>
+        <button class="nav-btn" data-view="governance">Settings &amp; Governance</button>
+      </nav>
+      <div class="rail-foot">
+        <div id="private-local-indicator" class="status-pill">Network: Standard</div>
+        <div class="row-gap">
+          <button id="theme-toggle" class="btn btn-sm" type="button">Theme</button>
+          <button id="logout-btn" class="btn btn-sm" type="button">Sign Out</button>
+        </div>
+      </div>
+    </aside>
+
+    <main class="main-pane">
+      <!-- 1. WORKBENCH VIEW -->
+      <section id="view-workbench" class="view active">
+        <div class="workbench-grid">
+          <div class="wb-sidebar">
+            <div class="section-head">
+              <h3>Projects</h3>
+              <button id="btn-new-project" class="btn btn-sm btn-primary" type="button">+ Project</button>
+            </div>
+            <div id="project-list" class="list-box"></div>
+            <div class="section-head mt-md">
+              <h3>Tasks / Threads</h3>
+              <button id="btn-new-conv" class="btn btn-sm btn-primary" type="button">+ Task</button>
+            </div>
+            <div id="conv-list" class="list-box"></div>
+          </div>
+
+          <div class="wb-center">
+            <header class="wb-topbar">
+              <div class="row-gap">
+                <strong id="active-conv-title">Select or create a task</strong>
+                <select id="active-role-select" title="Role Agent"></select>
+                <span id="active-model-badge" class="badge">Auto Model</span>
+              </div>
+              <div class="row-gap">
+                <button id="btn-toggle-drawer" class="btn btn-sm" type="button">Snapshots &amp; Undo</button>
+              </div>
+            </header>
+
+            <div id="disclosure-strip" class="disclosure-strip">
+              Noetrel Core is an AI engineering &amp; business assistant. Review diffs, commands, and outputs before production changes.
+            </div>
+
+            <div id="approvals-bar" class="approvals-bar" hidden></div>
+            <div id="messages-feed" class="messages-feed"></div>
+
+            <div id="run-controls" class="run-controls" hidden>
+              <input id="steer-input" type="text" placeholder="Mid-turn steer note (injected before next tool step)...">
+              <button id="btn-steer" class="btn btn-sm btn-primary" type="button">Steer</button>
+              <button id="btn-pause" class="btn btn-sm" type="button">Pause</button>
+              <button id="btn-abort" class="btn btn-sm btn-danger" type="button">Abort</button>
+            </div>
+
+            <form id="chat-form" class="composer">
+              <textarea id="chat-input" rows="3" placeholder="Describe the engineering task, bug fix, review, or business workflow..."></textarea>
+              <div class="composer-foot">
+                <span class="muted">Zero companion overhead · Verified run receipts · Reverse-diff undo</span>
+                <button id="btn-send" class="btn btn-primary" type="submit">Run Task</button>
+              </div>
+            </form>
+          </div>
+
+          <aside id="wb-drawer" class="wb-drawer" hidden>
+            <div class="section-head">
+              <h3>Snapshots &amp; Checkpoints</h3>
+              <button id="btn-close-drawer" class="btn btn-sm" type="button">Close</button>
+            </div>
+            <div id="drawer-checkpoint" class="card-lite"></div>
+            <h4 class="mt-md">File Snapshots (1-Click Undo)</h4>
+            <div id="drawer-snapshots" class="stack"></div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- 2. AGENTS & RUNS VIEW -->
+      <section id="view-agents" class="view">
+        <div class="page-head">
+          <h2>Multi-Agent Engineering &amp; Autonomous Runs</h2>
+          <p class="muted">Role Agents, Parallel Swarm Workers, Adversarial War Room, Two-Tier Factory, and Host-Verified Goals.</p>
+        </div>
+        <div class="grid-2">
+          <div class="panel">
+            <h3>Role Agents (Zero Persona)</h3>
+            <div id="agents-list" class="stack"></div>
+          </div>
+          <div class="panel">
+            <h3>Launch Adversarial War Room</h3>
+            <p class="muted">Architect → Builder → QA Breaker → Fix &amp; Re-Verify loop.</p>
+            <form id="war-room-form" class="stack">
+              <textarea id="wr-objective" rows="2" placeholder="Objective: e.g. Harden JWT validation and add edge-case tests" required></textarea>
+              <button class="btn btn-primary" type="submit">Start War Room</button>
+            </form>
+            <div id="war-room-list" class="stack mt-md"></div>
+          </div>
+          <div class="panel">
+            <h3>Two-Tier Frontier → Local Factory</h3>
+            <p class="muted">Frontier Architect spec + Local GPU Build/QA with automatic savings ledger.</p>
+            <form id="factory-form" class="stack">
+              <input id="factory-objective" type="text" placeholder="Objective for Two-Tier Factory..." required>
+              <button class="btn btn-primary" type="submit">Run Factory</button>
+            </form>
+            <div id="factory-list" class="stack mt-md"></div>
+          </div>
+          <div class="panel">
+            <h3>Autonomous Goals (/goal) &amp; Loops</h3>
+            <form id="goal-form" class="stack">
+              <input id="goal-objective" type="text" placeholder="Goal objective" required>
+              <input id="goal-cmd" type="text" placeholder="Done-When command (e.g. npm run check)" required>
+              <button class="btn btn-primary" type="submit">Run Verified Goal</button>
+            </form>
+            <div id="goals-list" class="stack mt-md"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. BUSINESS OPS VIEW -->
+      <section id="view-business" class="view">
+        <div class="page-head">
+          <h2>Business Operations</h2>
+          <p class="muted">Structured Ops Tables, Durable TaskFlow Pipelines, Invoices, Expenses, and Hosted Forms.</p>
+        </div>
+        <div class="grid-2">
+          <div class="panel">
+            <h3>Business Ops Tables</h3>
+            <form id="biz-table-form" class="row-gap">
+              <input id="biz-table-name" type="text" placeholder="Table name" required>
+              <input id="biz-table-cols" type="text" placeholder="Columns (comma-separated)" value="Item,Owner,Status">
+              <button class="btn btn-primary btn-sm" type="submit">Create</button>
+            </form>
+            <div id="biz-tables-list" class="stack mt-md"></div>
+          </div>
+          <div class="panel">
+            <h3>Durable TaskFlow Pipelines</h3>
+            <form id="biz-flow-form" class="row-gap">
+              <input id="biz-flow-name" type="text" placeholder="Pipeline name" required>
+              <input id="biz-flow-steps" type="text" placeholder="Steps (comma-separated)" value="Spec,Build,QA,Deploy">
+              <button class="btn btn-primary btn-sm" type="submit">Create</button>
+            </form>
+            <div id="biz-flows-list" class="stack mt-md"></div>
+          </div>
+          <div class="panel">
+            <h3>Invoices</h3>
+            <form id="biz-inv-form" class="stack">
+              <div class="row-gap">
+                <input id="biz-inv-client" type="text" placeholder="Client name" required>
+                <input id="biz-inv-desc" type="text" placeholder="Line item description" required>
+                <input id="biz-inv-amt" type="number" step="0.01" placeholder="Amount ($)" required>
+              </div>
+              <button class="btn btn-primary btn-sm" type="submit">Create Draft Invoice</button>
+            </form>
+            <div id="biz-invoices-list" class="stack mt-md"></div>
+          </div>
+          <div class="panel">
+            <h3>Expenses</h3>
+            <form id="biz-exp-form" class="row-gap">
+              <input id="biz-exp-vendor" type="text" placeholder="Vendor" required>
+              <input id="biz-exp-cat" type="text" placeholder="Category" value="Infrastructure">
+              <input id="biz-exp-amt" type="number" step="0.01" placeholder="Amount ($)" required>
+              <button class="btn btn-primary btn-sm" type="submit">Log</button>
+            </form>
+            <div id="biz-expenses-list" class="stack mt-md"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. TOOLS & MCP ECOSYSTEM VIEW -->
+      <section id="view-ecosystem" class="view">
+        <div class="page-head">
+          <h2>MCP Catalog (52), Skills (29) &amp; Dev/Ops Plugins (54)</h2>
+          <p class="muted">All native plugins ship disabled by default until explicitly reviewed and enabled.</p>
+        </div>
+        <div class="panel mb-md">
+          <div class="section-head">
+            <h3>52-Server Sandboxed MCP Catalog</h3>
+            <div class="row-gap">
+              <input id="mcp-search" type="search" placeholder="Filter MCP servers...">
+              <select id="mcp-category">
+                <option value="">All Categories</option>
+                <option value="local">Local / Offline</option>
+                <option value="developer">Developer</option>
+                <option value="data">Data</option>
+                <option value="cloud">Cloud</option>
+                <option value="productivity">Productivity</option>
+                <option value="research">Research</option>
+                <option value="design">Design</option>
+              </select>
+            </div>
+          </div>
+          <div id="mcp-catalog-grid" class="card-grid mt-md"></div>
+        </div>
+        <div class="grid-2">
+          <div class="panel">
+            <h3>Curated AgentSkills (29)</h3>
+            <div id="skills-list" class="stack scroll-box"></div>
+          </div>
+          <div class="panel">
+            <h3>Curated MIT Dev/Ops Plugins (54)</h3>
+            <div id="plugins-list" class="stack scroll-box"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5. MODELS & MESH VIEW -->
+      <section id="view-models" class="view">
+        <div class="page-head">
+          <h2>Models, Routing, Circuit Breakers &amp; Compute Mesh</h2>
+          <p class="muted">Connect local Ollama/vLLM/LM Studio, cloud APIs, or CLI subscriptions with automatic failover.</p>
+        </div>
+        <div class="grid-2">
+          <div class="panel">
+            <h3>Model Providers</h3>
+            <div id="providers-list" class="stack"></div>
+          </div>
+          <div class="panel">
+            <div class="section-head">
+              <h3>Circuit Breakers &amp; Usage Scorecard</h3>
+              <button id="btn-reset-circuits" class="btn btn-sm" type="button">Reset Circuits</button>
+            </div>
+            <div id="usage-scorecard" class="stack mt-md"></div>
+            <h4 class="mt-md">Multi-Node Compute Mesh</h4>
+            <form id="mesh-form" class="row-gap mt-sm">
+              <input id="mesh-label" type="text" placeholder="Node label (e.g. GPU-Rig-2)" required>
+              <input id="mesh-url" type="text" placeholder="http://192.168.1.50:11434" required>
+              <button class="btn btn-primary btn-sm" type="submit">Add Node</button>
+            </form>
+            <div id="mesh-list" class="stack mt-sm"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 6. CHANNELS & INFRA VIEW -->
+      <section id="view-infra" class="view">
+        <div class="page-head">
+          <h2>Work Channels, SSH Fleet, Live Pilot &amp; Client Pairing</h2>
+          <p class="muted">Connect engineering/business channels, manage SSH fleet nodes, and pair CLI, VS Code, or MCP clients.</p>
+        </div>
+        <div class="grid-2">
+          <div class="panel">
+            <h3>Work Channels (Slack, Teams, GitHub, Email, Workspace)</h3>
+            <form id="channel-form" class="stack">
+              <div class="row-gap">
+                <select id="ch-kind">
+                  <option value="github">GitHub</option>
+                  <option value="gitlab">GitLab</option>
+                  <option value="slack">Slack</option>
+                  <option value="teams">Microsoft Teams</option>
+                  <option value="google-workspace">Google Workspace MCP</option>
+                  <option value="m365">Microsoft 365</option>
+                  <option value="email">Email (SMTP/IMAP)</option>
+                  <option value="webhook">Webhook</option>
+                </select>
+                <input id="ch-label" type="text" placeholder="Label" required>
+              </div>
+              <div class="row-gap">
+                <input id="ch-endpoint" type="text" placeholder="Endpoint / Repo / Workspace URL">
+                <input id="ch-secret" type="password" placeholder="Secret / Token (stored in vault)">
+                <button class="btn btn-primary btn-sm" type="submit">Save</button>
+              </div>
+            </form>
+            <div id="channels-list" class="stack mt-md"></div>
+          </div>
+
+          <div class="panel">
+            <h3>SSH Servers &amp; Fleet Ops</h3>
+            <form id="ssh-form" class="stack">
+              <div class="row-gap">
+                <input id="ssh-label" type="text" placeholder="Label (e.g. prod-01)" required>
+                <input id="ssh-host" type="text" placeholder="Hostname / IP" required>
+                <input id="ssh-user" type="text" placeholder="Username" value="root" required>
+              </div>
+              <button class="btn btn-primary btn-sm" type="submit">Register SSH Host</button>
+            </form>
+            <div id="ssh-list" class="stack mt-md"></div>
+          </div>
+
+          <div class="panel">
+            <h3>Live Pilot Execution Mode</h3>
+            <p class="muted">Model-agnostic desktop automation &amp; visual inspection mode.</p>
+            <select id="pilot-mode-select">
+              <option value="off">Off</option>
+              <option value="guide-me">Guide Me (Visual Overlays Only — Zero Takeover)</option>
+              <option value="execute-careful">Execute — Careful (Step Approvals)</option>
+              <option value="execute-fast">Execute — Fast (Batched Steps)</option>
+            </select>
+          </div>
+
+          <div class="panel">
+            <h3>CLI, VS Code, OpenAI API &amp; MCP Endpoints</h3>
+            <pre class="code-box">CLI:        noetrel-core --server http://127.0.0.1:7880
+OpenAI API: http://127.0.0.1:7880/v1/chat/completions
+MCP Server: http://127.0.0.1:7880/mcp
+VS Code:    farena-ai.noetrel-core (port 7880)</pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- 7. SETTINGS & GOVERNANCE VIEW -->
+      <section id="view-governance" class="view">
+        <div class="page-head">
+          <h2>Settings, Security Governance &amp; Optional Team/Enterprise Mode</h2>
+          <p class="muted">Zero companion or personality controls. Strictly execution policy, security boundaries, audit logs, and team RBAC.</p>
+        </div>
+        <div class="grid-2">
+          <div class="panel">
+            <h3>Execution Policy &amp; Guardrails</h3>
+            <form id="settings-form" class="stack">
+              <label class="field">
+                <span>Tool Approval Policy</span>
+                <select id="set-approval">
+                  <option value="ask">Ask before writes &amp; shell</option>
+                  <option value="sandbox-first">Sandbox-first for shell</option>
+                  <option value="trusted">Trusted workspace</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Output Format</span>
+                <select id="set-format">
+                  <option value="concise">Concise (Default)</option>
+                  <option value="detailed">Detailed Technical</option>
+                  <option value="executive">Executive Summary</option>
+                  <option value="patch-only">Patch &amp; Verification Only</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Daily Spend Cap USD (0 = open budget)</span>
+                <input id="set-budget" type="number" step="0.5" min="0" value="0">
+              </label>
+              <label class="check-row">
+                <input id="set-private-local" type="checkbox">
+                <span>Private Local Mode (hard-block all non-loopback network traffic)</span>
+              </label>
+              <label class="check-row">
+                <input id="set-team-mode" type="checkbox">
+                <span>Enable Team / Enterprise RBAC &amp; SSO Governance</span>
+              </label>
+              <button class="btn btn-primary" type="submit">Save Governance Settings</button>
+            </form>
+          </div>
+
+          <div class="panel">
+            <h3>API Keys (CLI / VS Code / CI)</h3>
+            <form id="apikey-form" class="row-gap">
+              <input id="apikey-label" type="text" placeholder="Token label (e.g. VS Code)" required>
+              <button class="btn btn-primary btn-sm" type="submit">Mint Key</button>
+            </form>
+            <div id="apikey-created" class="card-lite mt-sm" hidden></div>
+            <div id="apikeys-list" class="stack mt-md"></div>
+          </div>
+
+          <div class="panel">
+            <h3>Team / Enterprise RBAC &amp; SSO</h3>
+            <form id="team-member-form" class="row-gap">
+              <input id="tm-email" type="email" placeholder="colleague@company.com" required>
+              <input id="tm-name" type="text" placeholder="Display name" required>
+              <select id="tm-role">
+                <option value="engineer">Engineer</option>
+                <option value="manager">Manager</option>
+                <option value="org_admin">Org Admin</option>
+                <option value="viewer">Viewer</option>
+              </select>
+              <button class="btn btn-primary btn-sm" type="submit">Invite</button>
+            </form>
+            <div id="team-invite-out" class="card-lite mt-sm" hidden></div>
+            <div id="team-members-list" class="stack mt-md"></div>
+          </div>
+
+          <div class="panel">
+            <h3>Append-Only Audit Trail</h3>
+            <div id="audit-list" class="stack scroll-box"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/core.js" type="module"></script>
+</body>
+</html>
