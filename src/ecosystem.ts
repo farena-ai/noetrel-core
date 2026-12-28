@@ -175,7 +175,14 @@ export class CoreEcosystem {
       if (!entry.isDirectory()) continue;
       const manifestPath = join(this.#pluginsDir, entry.name, 'plugin.json');
       const altManifest = join(this.#pluginsDir, entry.name, 'manifest.json');
-      const file = existsSync(manifestPath) ? manifestPath : existsSync(altManifest) ? altManifest : undefined;
+      const legacyManifest = join(this.#pluginsDir, entry.name, 'sara-plugin.json');
+      const file = existsSync(manifestPath)
+        ? manifestPath
+        : existsSync(altManifest)
+          ? altManifest
+          : existsSync(legacyManifest)
+            ? legacyManifest
+            : undefined;
       let name = entry.name;
       let description = 'Isolated native Noetrel Core plugin.';
       let version = '1.0.0';
